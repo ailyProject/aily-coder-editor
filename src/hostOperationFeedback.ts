@@ -4,6 +4,7 @@ export const HOST_LIBRARY_OPERATION_FEEDBACK_CHANNEL = 'aily-coder-editor-librar
 export type HostLibraryOperationFeedbackState = 'loading' | 'success' | 'error'
 
 export type HostLibraryOperationFeedbackAction = 'install' | 'uninstall'
+export type HostLibraryOperationFeedbackStage = 'resolve-removal' | 'install-preflight' | 'uninstall-preflight' | 'library-mutation'
 
 export type HostLibraryOperationFeedback = {
   readonly state: HostLibraryOperationFeedbackState
@@ -11,6 +12,10 @@ export type HostLibraryOperationFeedback = {
   readonly libraryName: string
   readonly command: string
   readonly error?: string
+  readonly code?: string
+  readonly stage?: HostLibraryOperationFeedbackStage
+  readonly libraryRef?: string
+  readonly libraryVersion?: string
 }
 
 type HostMessageTarget = {
@@ -40,6 +45,9 @@ export function reportHostLibraryOperationFeedback(
   const libraryName = bounded(feedback.libraryName, 240)
   const command = bounded(feedback.command, 16_000)
   const error = bounded(feedback.error, 2_000)
+  const code = bounded(feedback.code, 240)
+  const libraryRef = bounded(feedback.libraryRef, 240)
+  const libraryVersion = bounded(feedback.libraryVersion, 120)
   if (!libraryName || !command || (feedback.state === 'error' && !error)) return false
 
   try {
@@ -50,6 +58,10 @@ export function reportHostLibraryOperationFeedback(
       libraryName,
       command,
       ...(error ? { error } : {}),
+      ...(code ? { code } : {}),
+      ...(feedback.stage ? { stage: feedback.stage } : {}),
+      ...(libraryRef ? { libraryRef } : {}),
+      ...(libraryVersion ? { libraryVersion } : {}),
     }, '*')
     return true
   } catch {

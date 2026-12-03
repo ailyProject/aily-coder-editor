@@ -15,6 +15,7 @@ import {
 } from '../hostEmbedContext.js'
 import {
   reportHostLibraryOperationFeedback,
+  type HostLibraryOperationFeedbackStage,
   type HostLibraryOperationFeedbackState,
 } from '../hostOperationFeedback.js'
 import {
@@ -408,12 +409,18 @@ class ComponentLibraryViewProvider implements vscode.WebviewViewProvider {
 
   async #install(libraryId: string, source: LibrarySource, version: string): Promise<void> {
     const root = workspaceRoot(this.vscodeApi)
+    const contextKey = this.#contextKey
     const library = this.#libraries.find(item => item.id === libraryId && item.source === source)
     if (!root || !library || library.installed || this.#installing.has(libraryId) || this.#removing.has(libraryId)) return
     let allowIncompatible = false
-    if (library.compatible === false) {
-      allowIncompatible = await this.#confirmIncompatibleInstall(library, library.compatibility)
-      if (!allowIncompatible) return
+    try {
+      if (library.compatible === false) {
+        allowIncompatible = await this.#confirmIncompatibleInstall(library, library.compatibility)
+        if (!allowIncompatible || root !== workspaceRoot(this.vscodeApi) || contextKey !== this.#contextKey) return
+      }
+    } catch (error) {
+      this.#reportOperationFeedback('error', library, 'install', version, error, 'install-preflight')
+      return
     }
     this.#installing.add(libraryId)
     this.#notice = null
@@ -437,7 +444,7 @@ class ComponentLibraryViewProvider implements vscode.WebviewViewProvider {
         ) throw error
 
         const shouldContinue = await this.#confirmIncompatibleInstall(library, error.details)
-        if (!shouldContinue) return
+        if (!shouldContinue || root !== workspaceRoot(this.vscodeApi) || contextKey !== this.#contextKey) return
         response = await callApi('install', {
           workspaceRoot: root,
           libraryId,
@@ -458,7 +465,7 @@ class ComponentLibraryViewProvider implements vscode.WebviewViewProvider {
         library,
         'install',
         version,
-        error instanceof Error ? error.message : String(error),
+        error,
       )
     } finally {
       this.#installing.delete(libraryId)
@@ -501,7 +508,9 @@ class ComponentLibraryViewProvider implements vscode.WebviewViewProvider {
       }
       return await this.#remove(library.id, library.source, library.installedVersion, library)
     } catch (error) {
-      void this.vscodeApi.window.showErrorMessage(this.#copy().failed('remove', target.source, error instanceof Error ? error.message : String(error)))
+      if (root === workspaceRoot(this.vscodeApi) && contextKey === this.#contextKey) {
+        this.#reportOperationFeedback('error', { ...target, name: target.query }, 'uninstall', '', error, 'resolve-removal')
+      }
       return false
     }
   }
@@ -554,6 +563,7 @@ class ComponentLibraryViewProvider implements vscode.WebviewViewProvider {
     this.#notice = null
     this.#sendState()
     const contextKey = this.#contextKey
+    let stage: HostLibraryOperationFeedbackStage = 'uninstall-preflight'
     try {
       if (!await this.#confirmLibraryRemoval(library, root) || contextKey !== this.#contextKey) return false
       // A dirty editor must not recreate removed source on the next Save All.
@@ -568,6 +578,7 @@ class ComponentLibraryViewProvider implements vscode.WebviewViewProvider {
       })
       if (tabs.length && !await api.window.tabGroups.close(tabs, true)) return false
       if (root !== workspaceRoot(api) || contextKey !== this.#contextKey) return false
+      stage = 'library-mutation'
       this.#reportOperationFeedback('loading', library, 'uninstall', installedVersion)
       await callApi('remove', { workspaceRoot: root, libraryId, source, version: installedVersion })
       this.#searchSession.invalidate()
@@ -582,7 +593,8 @@ class ComponentLibraryViewProvider implements vscode.WebviewViewProvider {
         library,
         'uninstall',
         installedVersion,
-        error instanceof Error ? error.message : String(error),
+        error,
+        stage,
       )
       return false
     } finally {
@@ -593,26 +605,32 @@ class ComponentLibraryViewProvider implements vscode.WebviewViewProvider {
 
   #reportOperationFeedback(
     state: HostLibraryOperationFeedbackState,
-    library: LibraryEntry,
+    library: Pick<LibraryEntry, 'id' | 'source' | 'name'> & Partial<Pick<LibraryEntry, 'folderName' | 'packageName'>>,
     action: 'install' | 'uninstall',
     version: string,
-    error = '',
+    error: unknown = '',
+    stage: HostLibraryOperationFeedbackStage = 'library-mutation',
   ): void {
     const copy = this.#copy()
-    const libraryName = library.name || library.folderName
+    const libraryName = library.name || library.folderName || library.id
     const packageName = library.packageName?.trim()
       || (library.id.startsWith('blockly:') || library.id.startsWith('coder:')
         ? library.id.slice(library.id.indexOf(':') + 1).trim()
         : '')
-    const command = packageName
+    const command = stage === 'resolve-removal' ? `POST /api/component-libraries/resolve-removal ${library.id}`
+      : stage === 'install-preflight' || stage === 'uninstall-preflight' ? `Coder ${action} preflight: ${libraryName}`
+      : packageName
       ? action === 'install'
         ? `npm install ${packageName}@${version} --no-save --ignore-scripts --no-audit --no-fund`
         : `npm uninstall ${packageName} --no-save --ignore-scripts --no-audit --no-fund`
       : `POST /api/component-libraries/${action === 'install' ? 'install' : 'remove'} ${library.id}@${version}`
-    if (reportHostLibraryOperationFeedback({ state, action, libraryName, command, error })) return
+    const reason = error instanceof Error ? error.message : String(error)
+    const code = error instanceof ComponentLibraryApiError ? error.errorCode : undefined
+    if (reportHostLibraryOperationFeedback({ state, action, libraryName, command, error: reason, code, stage,
+      libraryRef: library.id, libraryVersion: version })) return
 
     const message = state === 'error'
-      ? copy.failed(action === 'install' ? 'install' : 'remove', library.source, error)
+      ? copy.failed(action === 'install' ? 'install' : 'remove', library.source, reason)
       : state === 'success'
         ? action === 'install' ? copy.added(libraryName, library.source) : copy.removed(libraryName, library.source)
         : ''

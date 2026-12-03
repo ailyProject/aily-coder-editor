@@ -56,3 +56,29 @@ test('rejects error feedback without diagnostic output', () => {
     command: 'npm install @aily-project-coder/lib-sensor@1.2.3',
   }, host), false)
 })
+
+test('retains removal preflight evidence without dispatching a mutation', () => {
+  const sent: unknown[] = []
+  const host = { parent: { postMessage: (message: unknown) => sent.push(message) }, postMessage: () => undefined }
+  assert.equal(reportHostLibraryOperationFeedback({
+    state: 'error',
+    action: 'uninstall',
+    libraryName: 'Sensor library',
+    command: 'POST /api/component-libraries/resolve-removal coder:sensor',
+    error: 'Library origin changed',
+    code: 'CODER_LIBRARY_PROVENANCE_REQUIRED',
+    stage: 'resolve-removal',
+    libraryRef: 'coder:sensor',
+  }, host), true)
+  assert.deepEqual(sent, [{
+    channel: HOST_LIBRARY_OPERATION_FEEDBACK_CHANNEL,
+    state: 'error',
+    action: 'uninstall',
+    libraryName: 'Sensor library',
+    command: 'POST /api/component-libraries/resolve-removal coder:sensor',
+    error: 'Library origin changed',
+    code: 'CODER_LIBRARY_PROVENANCE_REQUIRED',
+    stage: 'resolve-removal',
+    libraryRef: 'coder:sensor',
+  }])
+})
