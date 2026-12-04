@@ -30,6 +30,7 @@ export type UiStrings = {
   readonly loadingMore: string
   readonly compatible: string
   readonly otherArchitecture: string
+  readonly noCoderSource: string
   readonly resultUnit: string
   readonly endOfResults: string
   readonly sourceTabsLabel: string
@@ -62,6 +63,7 @@ const EN: UiStrings = {
   close: 'Close library list', toggle: 'Expand or collapse library list', allTypes: 'Type: All', allTopics: 'Topic: All',
   loadMore: 'Load more', loadingMore: 'Loading…', compatible: 'Compatible',
   otherArchitecture: 'Other architecture',
+  noCoderSource: 'This version has no Coder source',
   resultUnit: 'libraries',
   endOfResults: 'All matching libraries are shown', sourceTabsLabel: 'Library source', versionLabel: 'version',
   continueUninstall: 'Uninstall anyway',
@@ -94,6 +96,7 @@ const ZH_CN: UiStrings = {
   docs: '更多信息', ailySection: 'Aily 库', arduinoSection: 'Arduino 官方库', close: '收起库列表', toggle: '展开或收起库列表',
   allTypes: '类型：全部', allTopics: '主题：全部', loadMore: '加载更多', loadingMore: '加载中…',
   compatible: '兼容当前平台', otherArchitecture: '其他架构',
+  noCoderSource: '此版本没有可供 Coder 使用的源码',
   resultUnit: '个库', endOfResults: '已显示全部匹配库',
   sourceTabsLabel: '库来源', versionLabel: '版本',
   continueUninstall: '仍然卸载',
@@ -126,6 +129,7 @@ const ZH_HK: UiStrings = {
   docs: '更多資訊', ailySection: 'Aily 函式庫', arduinoSection: 'Arduino 官方函式庫', close: '收起函式庫清單', toggle: '展開或收起函式庫清單',
   allTypes: '類型：全部', allTopics: '主題：全部', loadMore: '載入更多', loadingMore: '載入中…',
   compatible: '相容目前平台', otherArchitecture: '其他架構',
+  noCoderSource: '此版本沒有可供 Coder 使用的原始碼',
   resultUnit: '個函式庫', endOfResults: '已顯示所有相符函式庫',
   sourceTabsLabel: '函式庫來源', versionLabel: '版本',
   continueUninstall: '仍然解除安裝',

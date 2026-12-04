@@ -82,6 +82,80 @@ test('installs npm source beside src.7z and reports package-local library roots'
   assert.deepEqual(JSON.parse(await readFile(f.manifestPath, 'utf8')).dependencies, {})
 })
 
+test('an exact source-less package result blocks first install and retries without changing the project', async t => {
+  const f = await fixture(t)
+  const before = await readFile(f.manifestPath)
+  const integrity = 'sha512-published-artifact'
+  let probes = 0
+  const options = { ...f.options, inspectPublishedPackage: async ({ packageName: name, version }) => {
+    probes++
+    assert.equal(name, packageName)
+    assert.equal(version, '1.0.0')
+    return { integrity }
+  } }
+  const router = createCoderAgentRpcRouter({
+    search: input => searchCoderLibraries({ ...options, ...input }),
+    install: input => installCoderLibrary({ ...options, ...input }),
+  })
+  const context = { actor: 'agent', actorId: 'subapp-agent-host', developmentMode: 'coder', workspaceRoot: f.workspaceRoot }
+  const search = query => router.execute({ method: 'coder.library.search', context, params: { query } })
+  const install = () => router.execute({ method: 'coder.library.install', context,
+    params: { libraryRef, version: '1.0.0', allowIncompatible: true } })
+
+  assert.equal((await search('Timer')).libraries[0].installability.status, 'unknown')
+  assert.equal(probes, 0, 'ordinary search must not enumerate remote packages')
+  const entry = (await search(packageName)).libraries[0]
+  assert.equal(entry.compatible, true)
+  assert.deepEqual(entry.installability, { status: 'unavailable', version: '1.0.0',
+    reasonCode: 'BLOCKLY_LIBRARY_ARCHIVE_MISSING', integrity })
+  for (const attempt of [install, install]) {
+    await assert.rejects(attempt(), error => {
+      assert.equal(error.code, 'BLOCKLY_LIBRARY_ARCHIVE_MISSING')
+      assert.deepEqual(error.details.dependencyFailure, { disposition: 'unavailable', packageName, version: '1.0.0' })
+      assert.deepEqual(error.details.recovery, { rollback: 'not-needed', retryable: false })
+      return true
+    })
+  }
+  assert.equal(probes, 1)
+  assert.equal(f.commands.length, 0)
+  assert.deepEqual(await readFile(f.manifestPath), before)
+  await assert.rejects(readFile(path.join(f.packageRoot, 'package.json')), { code: 'ENOENT' })
+})
+
+test('an inconclusive preflight keeps normal source validation, and missing source rolls back', async t => {
+  const f = await fixture(t)
+  const before = await readFile(f.manifestPath)
+  const options = { ...f.options, inspectPublishedPackage: async () => null,
+    runNpmCommand: async args => {
+      await f.options.runNpmCommand(args)
+      await rm(path.join(f.packageRoot, 'src.7z'))
+    } }
+  await assert.rejects(installCoderLibrary(options), error => {
+    assert.equal(error.code, 'BLOCKLY_LIBRARY_ARCHIVE_MISSING')
+    assert.equal(error.details.dependencyFailure.disposition, 'unavailable')
+    assert.equal(error.details.recovery.rollback, 'completed')
+    return true
+  })
+  assert.deepEqual(await readFile(f.manifestPath), before)
+  await assert.rejects(readFile(path.join(f.packageRoot, 'package.json')), { code: 'ENOENT' })
+})
+
+test('a transient registry error is retryable only after restoring the failed attempt', async t => {
+  const f = await fixture(t)
+  const before = await readFile(f.manifestPath)
+  await assert.rejects(installCoderLibrary({ ...f.options, runNpmCommand: async args => {
+    await f.options.runNpmCommand(args)
+    throw Object.assign(new Error('temporary npm DNS problem'), { code: 'EAI_AGAIN' })
+  } }), error => {
+    assert.equal(error.code, 'EAI_AGAIN')
+    assert.equal(error.details.dependencyFailure.disposition, 'retryable')
+    assert.equal(error.details.recovery.rollback, 'completed')
+    assert.equal(error.details.recovery.retryable, true)
+    return true
+  })
+  assert.deepEqual(await readFile(f.manifestPath), before)
+})
+
 test('explicit installs release only the requested template dependency, including the same-version fast path', async t => {
   for (const alreadyInstalled of [false, true]) {
     await t.test(alreadyInstalled ? 'same-version installed package' : 'fresh npm install', async t => {
@@ -339,6 +413,7 @@ test('a rollback failure preserves original error and manifest recovery bytes', 
     assert.equal(error.details.recovery.rollback, 'failed')
     assert.equal(error.details.recovery.retryable, false)
     assert.equal(error.details.recovery.manifestsSaved, true)
+    assert.equal(error.details.dependencyFailure.disposition, 'blocked')
     return true
   })
   const [backup] = (await readdir(f.workspaceRoot)).filter(name => name.startsWith('.aily-library-transaction-'))

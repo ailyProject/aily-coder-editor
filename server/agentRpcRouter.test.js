@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import process from 'node:process'
 import test from 'node:test'
 import { URL } from 'node:url'
 import {
@@ -47,6 +50,48 @@ test('rejects a Coder library call outside Coder mode', async () => {
     }),
     error => error instanceof CoderAgentRpcError && error.code === 'CODER_MODE_REQUIRED',
   )
+})
+
+test('a failed host abort blocks fallback and retains the original install error', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'coder-abort-receipt-'))
+  const bridge = path.join(home, '.aily-blockly', 'cli-bridge')
+  const previousPid = process.env.AILY_LIBRARY_HOST_PID
+  await mkdir(bridge, { recursive: true })
+  await writeFile(path.join(bridge, '14579.json'), JSON.stringify({ pid: 14579, port: 43981, token: 'fixture' }))
+  process.env.AILY_LIBRARY_HOST_PID = '14579'
+  t.after(async () => {
+    if (previousPid === undefined) delete process.env.AILY_LIBRARY_HOST_PID
+    else process.env.AILY_LIBRARY_HOST_PID = previousPid
+    await rm(home, { recursive: true, force: true })
+  })
+  t.mock.method(os, 'homedir', () => home)
+  let sawAbort = false
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const call = JSON.parse(body)
+    if (call.operation === 'status') return { ok: true, json: async () => ({ ok: true, dirty: false }) }
+    if (call.operation === 'begin') return { ok: true, json: async () => ({ ok: true, transaction: 'tx' }) }
+    assert.equal(call.operation, 'abort')
+    assert.equal(call.transaction, 'tx')
+    sawAbort = true
+    return { ok: false, json: async () => ({ ok: false, message: 'could not restore dependency state' }) }
+  })
+  const packageName = '@aily-project/lib-demo'
+  const version = '1.0.0'
+  const router = createCoderAgentRpcRouter({ install: async () => {
+    throw new CoderAgentRpcError('BLOCKLY_LIBRARY_ARCHIVE_MISSING', 'no Coder source', {
+      dependencyFailure: { disposition: 'unavailable', packageName, version },
+      recovery: { rollback: 'completed', retryable: false },
+    })
+  } })
+  await assert.rejects(router.execute({ method: 'coder.library.install', context,
+    params: { libraryRef: 'blockly:' + packageName, version } }), error => {
+    assert.equal(error.code, 'BLOCKLY_LIBRARY_ARCHIVE_MISSING')
+    assert.match(error.message, /could not restore dependency state/u)
+    assert.deepEqual(error.details.dependencyFailure, { disposition: 'blocked', packageName, version })
+    assert.deepEqual(error.details.recovery, { rollback: 'failed', retryable: false })
+    return true
+  })
+  assert.equal(sawAbort, true)
 })
 
 test('search validates paging and detail before calling the catalog', async () => {

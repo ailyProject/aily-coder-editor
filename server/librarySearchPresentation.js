@@ -1,7 +1,7 @@
 const SUMMARY_FIELDS = [
   'libraryRef', 'packageName', 'source', 'name', 'version', 'description', 'author', 'url',
   'category', 'compatible', 'compatibility', 'dependencies', 'dependencyStatus', 'dependenciesReady', 'dependencyIssues', 'providesIncludes',
-  'installed', 'installedVersion', 'managed', 'ready', 'sourceReady', 'sourceDirectory', 'libraryRoots', 'localRoots',
+  'installability', 'installed', 'installedVersion', 'managed', 'ready', 'sourceReady', 'sourceDirectory', 'libraryRoots', 'localRoots',
 ]
 
 /** Agent projection only. The editor continues to receive the complete catalog DTO. */

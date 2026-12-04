@@ -45,6 +45,12 @@ const BLOCKLY_LIBRARY_PACKAGE = /^@aily-project\/lib-[A-Za-z0-9][A-Za-z0-9._-]*$
 const MAX_ARCHIVE_ENTRIES = 20_000
 const MAX_EXTRACTED_BYTES = 256 * 1024 * 1024
 const workspaceMutationLocks = new Map()
+const packageSourceChecks = new Map()
+const PACKAGE_SOURCE_CHECK_TTL_MS = 60_000
+const MAX_PACKAGE_SOURCE_CHECKS = 128
+const EXACT_PACKAGE_VERSION = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/u
+const MISSING_PACKAGE_SOURCE = 'BLOCKLY_LIBRARY_ARCHIVE_MISSING'
+const UNKNOWN_INSTALLABILITY = Object.freeze({ status: 'unknown' })
 
 export class ComponentLibraryError extends Error {
   constructor(code, message, details) {
@@ -1126,6 +1132,103 @@ async function ailyNpmEnvironment(appDataPath) {
   return env
 }
 
+async function packageSourceScope(projectRoot, appDataPath) {
+  const env = await ailyNpmEnvironment(appDataPath)
+  const npmConfigs = [path.join(projectRoot, '.npmrc'), env.NPM_CONFIG_USERCONFIG]
+  const configHashes = await Promise.all(npmConfigs.map(async file => {
+    if (!file) return null
+    const content = await readFile(file).catch(() => null)
+    return content && createHash('sha256').update(content).digest('hex')
+  }))
+  return { env, key: JSON.stringify([projectRoot, appDataPath, env.AILY_NPM_REGISTRY, env.AILY_NPM_REGISTRY_CODER, ...configHashes]) }
+}
+
+function packageSourceKey(scope, packageName, version) {
+  return JSON.stringify([scope.key, packageName, version])
+}
+
+function cachedPackageSource(scope, packageName, version) {
+  const key = packageSourceKey(scope, packageName, version)
+  const entry = packageSourceChecks.get(key)
+  if (!entry || entry.expiresAt <= Date.now()) {
+    packageSourceChecks.delete(key)
+    return UNKNOWN_INSTALLABILITY
+  }
+  return entry.installability
+}
+
+function rememberMissingPackageSource(scope, packageName, version, integrity) {
+  const key = packageSourceKey(scope, packageName, version)
+  packageSourceChecks.delete(key)
+  if (packageSourceChecks.size >= MAX_PACKAGE_SOURCE_CHECKS) {
+    packageSourceChecks.delete(packageSourceChecks.keys().next().value)
+  }
+  const installability = { status: 'unavailable', version, reasonCode: MISSING_PACKAGE_SOURCE, integrity }
+  packageSourceChecks.set(key, { expiresAt: Date.now() + PACKAGE_SOURCE_CHECK_TTL_MS, installability })
+  return installability
+}
+
+async function inspectPublishedPackage({ packageName, version, projectRoot, signal, env }) {
+  const spec = `${packageName}@${version}`
+  const run = args => runProcess(npmExecutable(), [...args, '--json', '--ignore-scripts', '--fetch-retries=0',
+    `--@aily-project-coder:registry=${env.AILY_NPM_REGISTRY_CODER}`], { cwd: projectRoot, signal, env })
+  const { stdout: metadata } = await run(['view', spec, 'name', 'version', 'dependencies', 'optionalDependencies',
+    'peerDependencies', 'bundleDependencies', 'bundledDependencies', 'dist.integrity'])
+  const manifest = JSON.parse(metadata)
+  const integrity = manifest?.['dist.integrity']
+  if (manifest?.name !== packageName || manifest.version !== version || typeof integrity !== 'string') return null
+  // A facade can get its source entirely from another npm library. The normal
+  // resolver must inspect that dependency graph in the intended project.
+  if ([manifest.dependencies, manifest.optionalDependencies, manifest.peerDependencies]
+    .some(dependencies => Object.keys(dependencies ?? {}).some(isSafeBlocklyLibraryPackageName))
+    || [manifest.bundleDependencies, manifest.bundledDependencies]
+      .some(bundled => bundled === true || (Array.isArray(bundled) && bundled.length > 0))) return null
+
+  const { stdout: list } = await run(['pack', spec, '--dry-run'])
+  const [archive] = JSON.parse(list)
+  if (archive?.name !== packageName || archive.version !== version || archive.integrity !== integrity
+    || !Array.isArray(archive.files) || !archive.files.some(file => file.path === 'package.json')) return null
+  if (archive.files.some(file => file.path === 'src.7z' || file.path === 'src' || file.path.startsWith('src/'))) return null
+  return { integrity }
+}
+
+async function checkPackageSource(scope, projectRoot, packageName, version, options) {
+  const cached = cachedPackageSource(scope, packageName, version)
+  if (!options.forceRefresh && cached.status === 'unavailable') return cached
+  if (!EXACT_PACKAGE_VERSION.test(version)) return UNKNOWN_INSTALLABILITY
+  if (options.runNpmCommand && !options.inspectPublishedPackage) return UNKNOWN_INSTALLABILITY
+  if (options.forceRefresh) packageSourceChecks.delete(packageSourceKey(scope, packageName, version))
+  try {
+    const signal = globalThis.AbortSignal.any([options.signal, globalThis.AbortSignal.timeout(5000)].filter(Boolean))
+    const inspect = options.inspectPublishedPackage ?? inspectPublishedPackage
+    const evidence = await inspect({ projectRoot, packageName, version, signal, env: scope.env })
+    options.signal?.throwIfAborted()
+    if (evidence?.integrity) return rememberMissingPackageSource(scope, packageName, version, evidence.integrity)
+  } catch {
+    options.signal?.throwIfAborted()
+  }
+  return UNKNOWN_INSTALLABILITY
+}
+
+function libraryInstallFailure(error, packageName, version, rollback) {
+  const failure = error instanceof Error ? error : new Error(String(error))
+  const details = failure.details ?? {}
+  const recovery = rollback ? { ...details.recovery, rollback } : details.recovery
+  const safeState = recovery?.rollback === 'not-needed' || recovery?.rollback === 'completed'
+  let disposition = 'blocked'
+  if (safeState && [MISSING_PACKAGE_SOURCE, 'CODER_LIBRARY_INCOMPATIBLE', 'ARDUINO_LIBRARY_INCOMPATIBLE'].includes(failure.code)) {
+    disposition = 'unavailable'
+  } else if (safeState && (/^(?:EAI_AGAIN|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH)$/u.test(failure.code)
+    || /(?:npm error|npm ERR!) code (?:EAI_AGAIN|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|E429|E50[0234])\b/u.test(failure.message))) {
+    disposition = 'retryable'
+  }
+  failure.details = {
+    ...details, dependencyFailure: { disposition, packageName, version },
+    ...(recovery ? { recovery: { ...recovery, retryable: disposition === 'retryable' } } : {}),
+  }
+  return failure
+}
+
 function sevenZipExecutable(explicitPath) {
   const configured = String(explicitPath ?? process.env.AILY_7ZA_PATH ?? '').trim()
   if (configured) return configured
@@ -1756,10 +1859,17 @@ export async function searchBlocklyLibraryPackages(options) {
     && (!options.category || item.category === options.category)
     && (!options.type || item.types?.includes(options.type)))
   const inspectDependencies = createDependencyInspector(projectRoot, { ...options, appDataPath: appDataRoot })
+  const sourceScope = options.packageSourceScope ?? await packageSourceScope(projectRoot, appDataRoot)
   const page = await Promise.all(matched.slice(offset, offset + limit).map(async item => {
     if (!item.packageName) return item
     const state = await inspectPackageInstallation(projectRoot, projectManifest, item.packageName)
-    const entry = { ...item, installed: state.managed, sourceReady: state.ready, ready: state.ready, installedVersion: state.version, managed: state.managed,
+    let installability = cachedPackageSource(sourceScope, item.packageName, item.version)
+    if (state.ready && state.version === item.version) {
+      installability = { status: 'available', version: item.version }
+    } else if (options.inspectExactSource !== false && item.packageName === exactQuery) {
+      installability = await checkPackageSource(sourceScope, projectRoot, item.packageName, item.version, options)
+    }
+    const entry = { ...item, installability, installed: state.managed, sourceReady: state.ready, ready: state.ready, installedVersion: state.version, managed: state.managed,
       versions: [...new Set([state.version, item.version].filter(Boolean))],
       folderName: state.roots[0]?.folderName ?? '', sourceDirectory: packageSourceDirectory(projectRoot, item.packageName, state.roots),
       libraryRoots: state.roots.map(root => relativeProjectPath(projectRoot, root.sourcePath)),
@@ -1982,7 +2092,7 @@ async function materializeBlocklyLibraryPackage(projectRoot, packageRoot, packag
     roots.push(...prepared.roots)
   }
   if (roots.length === 0) {
-    throw new ComponentLibraryError('BLOCKLY_LIBRARY_ARCHIVE_MISSING', `${packageName} has no compilable src or src.7z`)
+    throw new ComponentLibraryError(MISSING_PACKAGE_SOURCE, `${packageName} has no compilable src or src.7z`)
   }
   const names = new Set()
   for (const root of roots) {
@@ -2065,19 +2175,24 @@ async function retainExplicitCoderLibraryDependency(projectRoot, packageName) {
 
 export async function installBlocklyLibraryPackage(options) {
   const { packageName, version } = options
-  if (!isSafeBlocklyLibraryPackageName(packageName) || !/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/u.test(version)) {
+  if (!isSafeBlocklyLibraryPackageName(packageName) || !EXACT_PACKAGE_VERSION.test(version)) {
     throw new ComponentLibraryError('CODER_LIBRARY_REF_INVALID', 'Use the exact package and version from coder_library_search')
   }
   const projectRoot = await resolveWorkspaceRoot(options.workspaceRoot)
   await assertSavedLibrarySession(projectRoot)
   return withWorkspaceMutationLock(projectRoot, async () => {
     const appDataPath = await resolveAppDataRoot(options.appDataPath)
-    const search = await searchBlocklyLibraryPackages({ ...options, source: packageLibraryIdentity(packageName).source, query: packageName, appDataPath })
+    const scope = await packageSourceScope(projectRoot, appDataPath)
+    const search = await searchBlocklyLibraryPackages({ ...options, source: packageLibraryIdentity(packageName).source,
+      query: packageName, appDataPath, packageSourceScope: scope, inspectExactSource: false })
     const library = search.libraries.find(item => item.packageName === packageName && item.versions.includes(version))
-    if (!library) throw new ComponentLibraryError('CODER_LIBRARY_NOT_FOUND', 'Library version was not found in its regional package catalog')
+    if (!library) throw libraryInstallFailure(
+      new ComponentLibraryError('CODER_LIBRARY_NOT_FOUND', 'Library version was not found in its regional package catalog'),
+      packageName, version, 'not-needed')
     if (!library.compatible && !options.allowIncompatible) {
-      throw new ComponentLibraryError('CODER_LIBRARY_INCOMPATIBLE', `${library.name} is not compatible with the active Coder architecture`,
-        { ...library.compatibility, compatibleAlternatives: search.compatibleAlternatives })
+      throw libraryInstallFailure(new ComponentLibraryError('CODER_LIBRARY_INCOMPATIBLE',
+        `${library.name} is not compatible with the active Coder architecture`,
+        { ...library.compatibility, compatibleAlternatives: search.compatibleAlternatives }), packageName, version, 'not-needed')
     }
     const manifest = await readProjectManifest(projectRoot)
     const installedPackage = await readJson(path.join(packagePath(projectRoot, packageName), 'package.json'), 'library package').catch(() => null)
@@ -2090,19 +2205,29 @@ export async function installBlocklyLibraryPackage(options) {
       await retainExplicitCoderLibraryDependency(projectRoot, packageName)
       return result
     }
-    if (installedPackage?.name === packageName && installedPackage.version === version && directDependencySpec(manifest, packageName)) {
-      return prepare(packagePath(projectRoot, packageName), installedPackage)
-    }
-    return withBlocklyPackageTransaction(projectRoot, packageName, async packageRoot => {
-      await runNpmLibraryCommand(projectRoot, ['install', `${packageName}@${version}`, '--save', '--save-exact',
-        '--ignore-scripts', '--no-audit', '--no-fund'], { ...options, appDataPath })
-      const packageManifest = await readJson(path.join(packageRoot, 'package.json'), 'library package')
-      const linked = await readProjectManifest(projectRoot)
-      if (packageManifest.name !== packageName || packageManifest.version !== version || !directDependencySpec(linked, packageName)) {
-        throw new ComponentLibraryError('BLOCKLY_LIBRARY_PACKAGE_INVALID', 'Installed package identity/version or root dependency does not match the request')
+    try {
+      if (installedPackage?.name === packageName && installedPackage.version === version && directDependencySpec(manifest, packageName)) {
+        return await prepare(packagePath(projectRoot, packageName), installedPackage)
       }
-      return prepare(packageRoot, packageManifest)
-    })
+      const availability = await checkPackageSource(scope, projectRoot, packageName, version, options)
+      if (availability.status === 'unavailable') {
+        throw libraryInstallFailure(new ComponentLibraryError(MISSING_PACKAGE_SOURCE,
+          `${packageName}@${version} has no Coder source (src or src.7z)`), packageName, version, 'not-needed')
+      }
+      return await withBlocklyPackageTransaction(projectRoot, packageName, async packageRoot => {
+        await runNpmLibraryCommand(projectRoot, ['install', `${packageName}@${version}`, '--save', '--save-exact',
+          '--ignore-scripts', '--no-audit', '--no-fund'], { ...options, appDataPath })
+        const packageManifest = await readJson(path.join(packageRoot, 'package.json'), 'library package')
+        const linked = await readProjectManifest(projectRoot)
+        if (packageManifest.name !== packageName || packageManifest.version !== version || !directDependencySpec(linked, packageName)) {
+          throw new ComponentLibraryError('BLOCKLY_LIBRARY_PACKAGE_INVALID', 'Installed package identity/version or root dependency does not match the request')
+        }
+        return prepare(packageRoot, packageManifest)
+      })
+    } catch (error) {
+      options.signal?.throwIfAborted()
+      throw libraryInstallFailure(error, packageName, version)
+    }
   })
 }
 

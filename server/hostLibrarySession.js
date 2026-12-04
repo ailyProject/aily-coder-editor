@@ -30,7 +30,12 @@ export async function hostLibraryRequest(operation, projectPath, request) {
       transaction: manualRequests.getStore()?.transaction }),
   })
   const result = await response.json()
-  if (!response.ok || !result.ok) throw new Error(result.message || 'Aily library operation failed')
+  if (!response.ok || !result.ok) {
+    throw Object.assign(new Error(result.message || 'Aily library operation failed'), {
+      code: result.errorCode ?? result.code,
+      details: result.details,
+    })
+  }
   return result
 }
 
@@ -53,7 +58,17 @@ export async function withHostLibraryTransaction(projectRoot, task, persisted = 
         await hostLibraryRequest('abort', projectRoot)
         await recover?.()
       }
-      catch (rollback) { throw new AggregateError([error, rollback], `${error.message}; 库还原失败: ${rollback.message}`) }
+      catch (rollback) {
+        const details = error.details
+        throw Object.assign(new AggregateError([error, rollback], `${error.message}; 库还原失败: ${rollback.message}`), {
+          code: error.code ?? 'CODER_LIBRARY_ROLLBACK_FAILED',
+          details: {
+            ...details,
+            ...(details?.dependencyFailure ? { dependencyFailure: { ...details.dependencyFailure, disposition: 'blocked' } } : {}),
+            recovery: { ...details?.recovery, rollback: 'failed', retryable: false },
+          },
+        })
+      }
       throw error
     }
   })
