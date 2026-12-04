@@ -52,6 +52,56 @@ test('rejects a Coder library call outside Coder mode', async () => {
   )
 })
 
+test('forwards only the authenticated host receipt for the same Coder install transaction', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'coder-install-receipt-'))
+  const bridge = path.join(home, '.aily-blockly', 'cli-bridge')
+  const originalPid = process.env.AILY_LIBRARY_HOST_PID
+  await mkdir(bridge, { recursive: true })
+  await writeFile(path.join(bridge, '14578.json'), JSON.stringify({ pid: 14578, port: 43980, token: 'fixture' }))
+  process.env.AILY_LIBRARY_HOST_PID = '14578'
+  t.after(async () => {
+    if (originalPid === undefined) delete process.env.AILY_LIBRARY_HOST_PID
+    else process.env.AILY_LIBRARY_HOST_PID = originalPid
+    await rm(home, { recursive: true, force: true })
+  })
+  t.mock.method(os, 'homedir', () => home)
+  const begun = []
+  let tracked
+  const beforeHashes = { package: `sha256:${'a'.repeat(64)}`, lock: null, npmrc: null, shrinkwrap: null, yarn: null }
+  const hashes = { ...beforeHashes, package: `sha256:${'b'.repeat(64)}` }
+  t.mock.method(globalThis, 'fetch', async (_url, { body }) => {
+    const call = JSON.parse(body)
+    assert.equal(call.token, 'fixture')
+    if (call.operation === 'begin') {
+      assert.equal(call.request.requireClean, true)
+      assert.equal(call.request.originalRequest.historyTracking, 'coder-install')
+      tracked = call.request.originalRequest.requestId
+      assert.match(tracked, /^env1-[0-9a-f-]{36}$/u)
+      begun.push(tracked)
+      return { ok: true, json: async () => ({ ok: true, transaction: `tx-${tracked}` }) }
+    }
+    if (call.operation === 'end') {
+      assert.equal(call.transaction, `tx-${tracked}`)
+      return { ok: true, json: async () => ({ ok: true, dependencyEnvironment: {
+        version: 1, project: context.workspaceRoot, attachment: { root: context.workspaceRoot }, executor: { hostPid: 14578 },
+        requestId: begun[0], status: 'completed', current: true, candidateApplied: false, beforeHashes, hashes,
+        contents: 'not public',
+      } }) }
+    }
+    assert.equal(call.operation, 'status')
+    return { ok: true, json: async () => ({ ok: true, dirty: false }) }
+  })
+  const router = createCoderAgentRpcRouter({ install: async () => ({ name: 'Example' }) })
+  const operation = { method: 'coder.library.install', context, params: { libraryRef: 'blockly:@aily-project/lib-demo', version: '1.0.0' } }
+  const installed = await router.execute(operation)
+  assert.equal(installed.dependencyEnvironment.requestId, begun[0])
+  assert.deepEqual(installed.dependencyEnvironment.beforeHashes, beforeHashes)
+  assert.deepEqual(installed.dependencyEnvironment.hashes, hashes)
+  assert.equal(Object.hasOwn(installed.dependencyEnvironment, 'contents'), false)
+  assert.deepEqual(await router.execute(operation), { ok: true, library: { name: 'Example' } })
+  assert.notEqual(begun[0], begun[1])
+})
+
 test('a failed host abort blocks fallback and retains the original install error', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'coder-abort-receipt-'))
   const bridge = path.join(home, '.aily-blockly', 'cli-bridge')

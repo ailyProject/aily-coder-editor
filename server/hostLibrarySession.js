@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -40,10 +41,26 @@ export async function hostLibraryRequest(operation, projectPath, request) {
 }
 
 export async function withHostLibraryTransaction(projectRoot, task, persisted = false, recover) {
-  if (!hasHostLibrarySession()) return task()
+  return (await runHostLibraryTransaction(projectRoot, task, persisted, recover)).result
+}
+
+export function withHostLibraryInstall(projectRoot, task) {
+  return runHostLibraryTransaction(projectRoot, task, true, undefined, {
+    requestId: `env1-${randomUUID()}`,
+    historyTracking: 'coder-install',
+  })
+}
+
+async function runHostLibraryTransaction(projectRoot, task, persisted, recover, originalRequest) {
+  if (!hasHostLibrarySession()) return { result: await task() }
   if (persisted) await assertSavedLibrarySession(projectRoot)
   let transaction
-  try { ({ transaction } = await hostLibraryRequest('begin', projectRoot, { requireClean: persisted })) }
+  try {
+    ({ transaction } = await hostLibraryRequest('begin', projectRoot, {
+      requireClean: persisted,
+      ...(originalRequest ? { originalRequest } : {}),
+    }))
+  }
   catch (error) {
     if (error.message.includes('LIBRARY_CHANGES_UNSAVED')) error.code = 'LIBRARY_CHANGES_UNSAVED'
     throw error
@@ -51,8 +68,14 @@ export async function withHostLibraryTransaction(projectRoot, task, persisted = 
   return manualRequests.run({ transaction, persisted }, async () => {
     try {
       const result = await task()
-      await hostLibraryRequest('end', projectRoot)
-      return result
+      const { dependencyEnvironment } = await hostLibraryRequest('end', projectRoot)
+      if (!originalRequest || dependencyEnvironment?.requestId !== originalRequest.requestId
+        || dependencyEnvironment.status !== 'completed' || dependencyEnvironment.current !== true) return { result }
+
+      const { version, project, attachment, executor, requestId, status, current, candidateApplied, beforeHashes, hashes }
+        = dependencyEnvironment
+      return { result, dependencyEnvironment: { version, project, attachment, executor, requestId, status, current,
+        candidateApplied, beforeHashes, hashes } }
     } catch (error) {
       try {
         await hostLibraryRequest('abort', projectRoot)
