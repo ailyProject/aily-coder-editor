@@ -11,6 +11,12 @@ function normalizePath(value: string): string {
   return normalized
 }
 
+/** History atomically replaces files from the same directory. Its staging files are private. */
+export function isWorkspaceHistoryTemporaryFile(value: string): boolean {
+  const name = normalizePath(value).split('/').at(-1) ?? ''
+  return /^\.aily-vfs-\d+-[a-f0-9]{8}\.tmp$/.test(name) || /^.+\.aily-vfs-\d+-[a-z0-9]{8}$/.test(name)
+}
+
 /** 抑制宿主 watcher 对当前文件提供器写盘操作的短期回声。 */
 export class NativeFsWatchEchoSuppressor {
   private readonly recentUntilByPath = new Map<string, number>()
@@ -87,7 +93,7 @@ export function resolveNativeFsWatchRefreshPaths(
   event: NativeFsWatchPathEvent,
 ): string[] {
   const target = resolveNativeFsWatchTargetPath(watchRoot, event)
-  if (!target) return []
+  if (!target || isWorkspaceHistoryTemporaryFile(target)) return []
   if (event.eventType?.toLowerCase() !== 'rename') return [target]
 
   const root = normalizePath(watchRoot).replace(/\/$/, '')

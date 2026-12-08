@@ -3,6 +3,7 @@ import test from 'node:test'
 import {
   collapseNativeFsWatchPaths,
   isCaseSensitiveNativeFsRoot,
+  isWorkspaceHistoryTemporaryFile,
   NativeFsWatchEchoSuppressor,
   resolveNativeFsWatchRefreshPaths,
   resolveNativeFsWatchTargetPath
@@ -46,6 +47,21 @@ test('refreshes both an atomically replaced file and its parent directory', () =
     }),
     ['C:/work/device-a/sketch/src/main.cpp', 'C:/work/device-a/sketch/src']
   )
+})
+
+test('filters only History staging names and retains the final source rename', () => {
+  const root = '/workspace/demo'
+  for (const filename of ['sketch/src/main.cpp.aily-vfs-14759-708b013d', 'sketch/src/.aily-vfs-14759-708b013d.tmp']) {
+    assert.equal(isWorkspaceHistoryTemporaryFile(filename), true)
+    assert.deepEqual(resolveNativeFsWatchRefreshPaths(root, { eventType: 'rename', filename }), [])
+  }
+  for (const name of ['notes.aily-vfs-backup', 'main.cpp.aily-vfs-14759-708b013d.txt', 'main.cpp']) {
+    assert.equal(isWorkspaceHistoryTemporaryFile(name), false)
+  }
+  assert.deepEqual(resolveNativeFsWatchRefreshPaths(root, { eventType: 'rename', filename: 'sketch/src/main.cpp' }), [
+    root + '/sketch/src/main.cpp',
+    root + '/sketch/src'
+  ])
 })
 
 test('does not advertise case-sensitive paths for Windows drive roots', () => {

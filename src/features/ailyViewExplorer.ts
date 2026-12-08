@@ -25,6 +25,7 @@ import {
 import { libraryStrings } from './ailyComponentLibraryI18n.js'
 import { initialHostLanguage, workbenchUiStrings } from './ailyWorkbenchI18n.js'
 import { ailyViewCommandStrings } from './ailyViewCommandI18n.js'
+import { isWorkspaceHistoryTemporaryFile } from '../nativeFsWatchEvent.js'
 import { AilyViewFileNotes } from './ailyViewFileNotes.js'
 import { onDidImportDroppedFiles } from './fileDrop.workbench.js'
 import {
@@ -810,6 +811,7 @@ async function listFsDirectoryChildren(
 
   const out: FsTreeElement[] = []
   for (const [name, fileType] of entries) {
+    if (isWorkspaceHistoryTemporaryFile(name)) continue
     if (!underNodeModules && name.startsWith('.')) {
       continue
     }
@@ -2344,6 +2346,7 @@ void getApi().then((vscode) => {
       return
     }
     void startWorkspaceNativeWatch(root.uri.fsPath, (ev) => {
+      if (ev.filename && isWorkspaceHistoryTemporaryFile(ev.filename)) return
       if (shouldRefreshStartHereNativeWatch(ev.filename)) {
         refreshUserViewGroup()
       }
