@@ -2,6 +2,7 @@ import { ICommandService, IEditorService, ITextFileService, StandaloneServices, 
 import { VSBuffer, readableToBuffer } from '@codingame/monaco-vscode-api/vscode/vs/base/common/buffer'
 import { TextFileEditorModelState } from '@codingame/monaco-vscode-api/vscode/vs/workbench/services/textfile/common/textfiles'
 import { createHostEditorSaver } from './hostEditorSave'
+import { handleHostSourceRequest, type HostSourceRequest } from './hostSourceEditing'
 import { captureProjectCopy } from './projectCopySnapshot'
 
 export const HOST_LIFECYCLE_REQUEST_CHANNEL = 'aily-coder-editor-host-lifecycle-request'
@@ -14,13 +15,14 @@ export function requestHostProjectSave(): void {
   }
 }
 
-type HostLifecycleAction = 'status' | 'save-all' | 'copy-snapshot' | 'check-copy-snapshot' | 'complete-copy-snapshot'
+type HostLifecycleAction = 'status' | 'save-all' | 'copy-snapshot' | 'check-copy-snapshot' | 'complete-copy-snapshot' | 'source'
 
 type HostLifecycleRequest = {
   channel?: string
   requestId?: string
   action?: HostLifecycleAction
   snapshotToken?: string
+  source?: HostSourceRequest
 }
 
 let installed = false
@@ -57,6 +59,20 @@ export function installHostLifecycleBridge(): void {
       typeof request.requestId !== 'string' ||
       !request.requestId
     ) {
+      return
+    }
+
+    if (request.action === 'source') {
+      const port = event.ports.length === 1 ? event.ports[0] : undefined
+      const origin = window.location.ancestorOrigins?.[0]
+      if (!port || (origin && origin !== 'null' && origin !== 'file://' && origin !== event.origin)) return
+      void handleHostSourceRequest(request.source).then(
+        result => port.postMessage(result),
+        () => port.postMessage(request.source?.edit
+          ? { ok: false, code: 'CODER_SOURCE_RESULT_UNKNOWN', commandDispatched: true, editOutcome: 'unknown',
+              message: 'Read the current editor source to observe the original edit before trying again.' }
+          : { ok: false, code: 'CODER_SOURCE_UNAVAILABLE', message: 'The source editor could not return the requested file.' })
+      ).finally(() => port.close())
       return
     }
 
