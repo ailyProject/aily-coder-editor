@@ -16,6 +16,7 @@ import { announceAilyCoderWorkbenchReady } from './embedLifecycle'
 import { getHostEmbedContext, onHostEmbedContextChanged } from './hostEmbedContext'
 import { installHostLifecycleBridge } from './hostLifecycle'
 import { createHostThemeSynchronizer } from './hostThemeSync'
+import { useEmbedHostLocalFolder } from './setup.common'
 import './main.common'
 
 if (remoteAuthority != null) {
@@ -53,7 +54,7 @@ onHostEmbedContextChanged(() => {
 })
 syncHostTheme()
 
-await announceAilyCoderWorkbenchReady()
+await announceAilyCoderWorkbenchReady(useEmbedHostLocalFolder)
 // A host snapshot may arrive while the Workbench theme extensions are still registering.
 // Re-run the latest request after the first committed Workbench frame so an early failed
 // application (notably a combined language + theme change) is deterministically retried.

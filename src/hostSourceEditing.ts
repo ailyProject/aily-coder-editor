@@ -11,6 +11,7 @@ const sourceModelEpoch = crypto.randomUUID()
 export type HostSourceRequest = {
   file: string
   deadlineAt: number
+  probe?: true
   edit?: { expectedVersion: string; oldText: string; newText: string }
 }
 
@@ -37,6 +38,17 @@ export async function handleHostSourceRequest(request: HostSourceRequest | undef
   const resource = URI.joinPath(URI.file(embedFolderAbsolute), ...request.file.split('/'))
   const files = StandaloneServices.get(ITextFileService).files
   const existing = files.get(resource)
+  // File publication can target a missing source. Never resolve, reload or save
+  // a model in this probe, especially when the user's buffer is dirty.
+  if (request.probe) {
+    if (request.edit) return failure('CODER_SOURCE_REQUEST_INVALID', 'A source probe cannot edit the model.')
+    if (!existing) return { ok: true as const, version: sourceModelEpoch + '-closed', dirty: false }
+    if (!existing.isResolved() || existing.isReadonly() || existing.hasState(TextFileEditorModelState.ORPHAN) ||
+      existing.hasState(TextFileEditorModelState.PENDING_SAVE) || existing.hasState(TextFileEditorModelState.CONFLICT))
+      return failure('CODER_SOURCE_EDITOR_BUSY', 'Resolve the source editor conflict or pending save first.')
+    const model = existing.textEditorModel
+    return { ok: true as const, version: sourceModelEpoch + '-' + model.id + '-' + model.getVersionId(), dirty: existing.isDirty() }
+  }
   const file = await files.resolve(resource, {
     allowBinary: false,
     limits: { size: maximumSourceBytes },

@@ -3,14 +3,15 @@ export const AILY_CODER_EDITOR_READY_CHANNEL = 'aily-coder-editor-ready'
 
 const LIFECYCLE_PROTOCOL_VERSION = 1
 
-function postLifecycleMessage(channel: string): void {
+function postLifecycleMessage(channel: string, sources = false): void {
   if (window.parent === window) {
     return
   }
   window.parent.postMessage(
     {
       channel,
-      version: LIFECYCLE_PROTOCOL_VERSION
+      version: LIFECYCLE_PROTOCOL_VERSION,
+      ...(sources ? { sourceCapabilities: { fileProbe: 1, bufferEdit: 1 } } : {})
     },
     '*'
   )
@@ -27,9 +28,9 @@ export function announceAilyCoderReadyProtocol(): void {
 /**
  * Monaco 初始化完成后再等待两帧，确保首屏布局已经提交到 iframe。
  */
-export async function announceAilyCoderWorkbenchReady(): Promise<void> {
+export async function announceAilyCoderWorkbenchReady(sources = false): Promise<void> {
   await new Promise<void>((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
   })
-  postLifecycleMessage(AILY_CODER_EDITOR_READY_CHANNEL)
+  postLifecycleMessage(AILY_CODER_EDITOR_READY_CHANNEL, sources)
 }
