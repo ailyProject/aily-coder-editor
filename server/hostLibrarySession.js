@@ -44,10 +44,10 @@ export async function withHostLibraryTransaction(projectRoot, task, persisted = 
   return (await runHostLibraryTransaction(projectRoot, task, persisted, recover)).result
 }
 
-export function withHostLibraryInstall(projectRoot, task) {
+export function withHostLibraryChange(projectRoot, action, task) {
   return runHostLibraryTransaction(projectRoot, task, true, undefined, {
     requestId: `env1-${randomUUID()}`,
-    historyTracking: 'coder-install',
+    historyTracking: `coder-${action}`,
   })
 }
 

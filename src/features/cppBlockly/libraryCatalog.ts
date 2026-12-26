@@ -89,7 +89,20 @@ function within(root: string, relative: string): string | undefined {
   return `${root}/${segments.join('/')}`
 }
 
-async function publicHeaders(fs: LibraryFileSystem, base: string, notices: string[]): Promise<string[]> {
+type DirectoryReader = Pick<LibraryFileSystem, 'readDirectory'>
+
+async function libraryHeaderRoot(fs: DirectoryReader, root: string): Promise<string> {
+  const entries = await fs.readDirectory(root)
+  let base = hasDirectory(entries, 'include') ? `${root}/include` : hasDirectory(entries, 'src') ? `${root}/src` : root
+  if (base.endsWith('/src') && hasDirectory(await fs.readDirectory(base), 'include')) base += '/include'
+  return base
+}
+
+function declaredHeaders(props: Record<string, string>): string[] {
+  return props.includes?.split(',').map(s => s.trim()).filter(Boolean) ?? []
+}
+
+async function publicHeaders(fs: DirectoryReader, base: string, notices: string[], firstOnly = false): Promise<string[]> {
   const headers: string[] = [], directories = [{ relative: '', depth: 0 }]
   for (let index = 0; index < directories.length; index++) {
     if (index >= 256) { notices.push('目录较多，已达到本次公开头文件扫描上限（256 个目录）'); break }
@@ -103,11 +116,42 @@ async function publicHeaders(fs: LibraryFileSystem, base: string, notices: strin
         else notices.push('目录较深，已达到本次公开头文件扫描上限（12 层）')
       } else if (headerName(entry.name)) {
         headers.push(path)
+        if (firstOnly) return headers
         if (headers.length >= 128) { notices.push('接口较多，已达到本次索引上限（128 个头文件 / 2 MB）'); return headers }
       }
     }
   }
   return headers
+}
+
+/** Check only directory entries. Legacy folders without a manifest need no entry header. */
+export async function libraryEntryIssue(
+  fs: DirectoryReader,
+  root: string,
+  properties: string | undefined
+): Promise<{ kind: 'missing'; headers: string[] } | { kind: 'empty' } | undefined> {
+  if (properties === undefined) return
+  const base = await libraryHeaderRoot(fs, root)
+  const declared = declaredHeaders(libraryProperties(properties))
+  if (!declared.length) {
+    const notices: string[] = []
+    const headers = await publicHeaders(fs, base, notices, true)
+    return !headers.length && !notices.length ? { kind: 'empty' } : undefined
+  }
+  const directories = new Map<string, Set<string>>()
+  const missing: string[] = []
+  for (const include of new Set(declared.slice(0, 128))) {
+    const path = within(base, include)
+    if (!path) { missing.push(include); continue }
+    const parent = path.slice(0, path.lastIndexOf('/'))
+    let files = directories.get(parent)
+    if (!files) {
+      files = new Set((await fs.readDirectory(parent)).filter(entry => !entry.isDirectory).map(entry => entry.name))
+      directories.set(parent, files)
+    }
+    if (!files.has(path.slice(parent.length + 1))) missing.push(include)
+  }
+  return missing.length ? { kind: 'missing', headers: missing } : undefined
 }
 
 /** Public entry headers and their local includes, bounded for interactive use. */
@@ -117,10 +161,8 @@ export async function readLibraryHeaders(fs: LibraryFileSystem, library: Project
   let size = 0
   for (const root of library.roots) {
     const props = libraryProperties(await fs.readText(`${root}/library.properties`))
-    const entries = await fs.readDirectory(root)
-    let base = hasDirectory(entries, 'include') ? `${root}/include` : hasDirectory(entries, 'src') ? `${root}/src` : root
-    if (base.endsWith('/src') && hasDirectory(await fs.readDirectory(base), 'include')) base += '/include'
-    const explicit = props.includes?.split(',').map(s => s.trim()).filter(Boolean)
+    const base = await libraryHeaderRoot(fs, root)
+    const explicit = declaredHeaders(props)
     const includes = explicit?.length ? explicit : await publicHeaders(fs, base, notices)
     const queue = includes.map(include => ({ path: within(base, include), include, entry: true }))
     for (let index = 0; index < queue.length; index++) {

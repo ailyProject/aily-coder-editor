@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Language, Parser } from 'web-tree-sitter'
-import { discoverProjectLibraries, readLibraryHeaders, type LibraryFileSystem, type ProjectLibrary } from './libraryCatalog.js'
+import { discoverProjectLibraries, libraryEntryIssue, readLibraryHeaders, type LibraryFileSystem, type ProjectLibrary } from './libraryCatalog.js'
 import { extractLibraryApi } from './libraryApi.js'
 import { addLibraryIncludes, libraryBlockInfo, libraryCategory, libraryExportBlock, filterCppCategories } from './libraryToolbox.js'
 import { Blockly, registerCppPreviewBlocks } from './blocks.js'
@@ -34,6 +34,28 @@ function filesystem(files: Record<string, string>): LibraryFileSystem {
     return [...entries].map(([name, isDirectory]) => ({ name, isDirectory }))
   } }
 }
+test('checks declared public headers without requiring a same-name header or a cpp file', async () => {
+  const files: Record<string, string> = { 'Demo/src/ns/Public.hpp': '' }
+  const fs = filesystem(files)
+  const props = 'includes=ns/Public.hpp, Entry.h,Entry.h'
+  assert.deepEqual(await libraryEntryIssue(fs, 'Demo', props), { kind: 'missing', headers: ['Entry.h'] })
+  files['Demo/src/Entry.h'] = ''
+  assert.equal(await libraryEntryIssue(fs, 'Demo', props), undefined)
+  assert.equal(await libraryEntryIssue(fs, 'Demo', 'name=Demo'), undefined)
+})
+
+test('distinguishes an incomplete library from a plain folder and stays inside the library', async () => {
+  const fs = filesystem({ 'Demo/src/Main.cpp': '', 'Demo/examples/Sample.h': '', 'Outside.h': '' })
+  assert.equal(await libraryEntryIssue(fs, 'Demo', undefined), undefined)
+  assert.deepEqual(await libraryEntryIssue(fs, 'Demo', 'name=Demo'), { kind: 'empty' })
+  const reads: string[] = []
+  const issue = await libraryEntryIssue({
+    readDirectory: path => { reads.push(path); return fs.readDirectory(path) }
+  }, 'Demo', 'includes=../../Outside.h,/Outside.h')
+  assert.deepEqual(issue, { kind: 'missing', headers: ['../../Outside.h', '/Outside.h'] })
+  assert.deepEqual(reads, ['Demo', 'Demo/src'])
+})
+
 const library: ProjectLibrary = { id: 'sketch/libraries/Demo', roots: ['sketch/libraries/Demo'], name: '示例传感器', version: '1.2.3' }
 const header = `#ifndef SENSOR_H
 #define SENSOR_H

@@ -23,6 +23,7 @@ import {
   toggleAilyComponentLibraryPanel
 } from './ailyComponentLibraryView.js'
 import { libraryStrings } from './ailyComponentLibraryI18n.js'
+import { libraryEntryIssue } from './cppBlockly/libraryCatalog.js'
 import { initialHostLanguage, workbenchUiStrings } from './ailyWorkbenchI18n.js'
 import { ailyViewCommandStrings } from './ailyViewCommandI18n.js'
 import { isWorkspaceHistoryTemporaryFile } from '../nativeFsWatchEvent.js'
@@ -408,6 +409,7 @@ type FsTreeElement = {
   readonly isTopLevelPackage: boolean
   /** Library 下一级库的来源；用于库图标与根节点菜单。 */
   readonly librarySource?: LibraryTreeSource
+  readonly libraryWarning?: string
   readonly libraryRemovalTarget?: LibraryRemovalTarget
   readonly description?: string
 }
@@ -775,14 +777,20 @@ async function readUserSourceRoot(vscodeApi: typeof vscode): Promise<string> {
 async function readProjectLibraryMetadata(
   vscodeApi: typeof vscode,
   libraryRelPath: string
-): Promise<Pick<FsTreeElement, 'librarySource' | 'libraryRemovalTarget'>> {
-  const [ailyReceipt, arduinoReceipt, packageJson, localReceipt] = await Promise.all([
+): Promise<Pick<FsTreeElement, 'librarySource' | 'libraryRemovalTarget' | 'libraryWarning'>> {
+  const [ailyReceipt, arduinoReceipt, packageJson, localReceipt, properties] = await Promise.all([
     readOptionalProjectTextFile(vscodeApi, `${libraryRelPath}/${AILY_LIBRARY_RECEIPT_FILE}`),
     readOptionalProjectTextFile(vscodeApi, `${libraryRelPath}/${ARDUINO_LIBRARY_RECEIPT_FILE}`),
     readOptionalProjectTextFile(vscodeApi, `${libraryRelPath}/${LOCAL_LIBRARY_PACKAGE_FILE}`),
-    readOptionalProjectTextFile(vscodeApi, `${libraryRelPath}/${CODER_LOCAL_LIBRARY_RECEIPT_FILE}`)
+    readOptionalProjectTextFile(vscodeApi, `${libraryRelPath}/${CODER_LOCAL_LIBRARY_RECEIPT_FILE}`),
+    readOptionalProjectTextFile(vscodeApi, `${libraryRelPath}/library.properties`)
   ])
+  const issue = await libraryEntryIssue({
+    readDirectory: path => readProjectDirectoryEntries(vscodeApi, path)
+  }, libraryRelPath, properties)
   return {
+    libraryWarning: issue?.kind === 'missing' ? initialLibraryCopy.missingHeaders(issue.headers.join(', '))
+      : issue?.kind === 'empty' ? initialLibraryCopy.noHeaders : undefined,
     librarySource: classifyWorkspaceLibrarySource({ ailyReceipt, arduinoReceipt, packageJson, localReceipt }),
     libraryRemovalTarget: workspaceLibraryRemovalTarget({ ailyReceipt, arduinoReceipt, folderName: libraryRelPath.split('/').at(-1) })
   }
@@ -1016,14 +1024,14 @@ class AilyExplorerProvider implements vscode.TreeDataProvider<ExplorerTreeElemen
 
     const item = new vs.TreeItem(element.label, collapsibleState)
     item.id = `ailyView:fs:${element.relPath}`
-    item.iconPath = new vs.ThemeIcon(
-      iconForFsEntry(
+    item.iconPath = element.libraryWarning
+      ? new vs.ThemeIcon('warning', new vs.ThemeColor('problemsWarningIcon.foreground'))
+      : new vs.ThemeIcon(iconForFsEntry(
         element.label,
         element.isDirectory,
         element.isTopLevelPackage,
         element.librarySource
-      )
-    )
+      ))
     const nodeType = element.isDirectory ? 'directory' : 'file'
     const entryPath = compileEntryPath(element)
     const contextId = entryPath != null
@@ -1032,8 +1040,8 @@ class AilyExplorerProvider implements vscode.TreeDataProvider<ExplorerTreeElemen
         + (element.libraryRemovalTarget != null ? ':uninstallable' : '')
     item.contextValue = `aily.${nodeType}:${contextId}`
     const note = this.#fileNoteDescription(element)
-    item.description = note ?? element.description
-    item.tooltip = [element.label, note, element.relPath].filter(Boolean).join('\n')
+    item.description = element.libraryWarning ?? note ?? element.description
+    item.tooltip = [element.label, element.libraryWarning, note, element.relPath].filter(Boolean).join('\n')
 
     const root = vs.workspace.workspaceFolders?.[0]?.uri
     if (root != null) {

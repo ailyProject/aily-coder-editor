@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { withHostLibraryInstall, withHostLibraryTransaction } from './hostLibrarySession.js'
+import { withHostLibraryChange, withHostLibraryTransaction } from './hostLibrarySession.js'
 import { presentLibrarySearch } from './librarySearchPresentation.js'
 import {
   installCoderLibrary,
@@ -178,20 +178,17 @@ export function createCoderAgentRpcRouter(operations = {}) {
             ...presentLibrarySearch(result, params.detail ?? 'summary'),
           }
         }
-        if (method === 'coder.library.install') {
-          const { result: library, dependencyEnvironment } = await withHostLibraryInstall(workspaceRoot,
-            () => install({ workspaceRoot, ...mutationParams(params), signal }))
-          signal?.throwIfAborted()
-          return { ok: true, library: publicLibrary(library), ...(dependencyEnvironment ? { dependencyEnvironment } : {}) }
-        }
         if (method === 'coder.library.localize') {
           const library = await withHostLibraryTransaction(workspaceRoot, () => localize({ workspaceRoot, ...localizationParams(params), signal }), true)
           signal?.throwIfAborted()
           return { ok: true, library: publicLibrary(library) }
         }
-        const library = await withHostLibraryTransaction(workspaceRoot, () => remove({ workspaceRoot, ...mutationParams(params), signal }), true)
+        const installing = method === 'coder.library.install'
+        const mutate = installing ? install : remove
+        const { result: library, dependencyEnvironment } = await withHostLibraryChange(workspaceRoot,
+          installing ? 'install' : 'remove', () => mutate({ workspaceRoot, ...mutationParams(params), signal }))
         signal?.throwIfAborted()
-        return { ok: true, library: publicLibrary(library) }
+        return { ok: true, library: publicLibrary(library), ...(dependencyEnvironment ? { dependencyEnvironment } : {}) }
       } catch (error) {
         if (signal?.aborted) {
           throw new CoderAgentRpcError('SUBAPP_RPC_CANCELLED', 'Aily Coder Agent request was cancelled')

@@ -52,7 +52,7 @@ test('rejects a Coder library call outside Coder mode', async () => {
   )
 })
 
-test('forwards only the authenticated host receipt for the same Coder install transaction', async t => {
+for (const action of ['install', 'remove']) test(`forwards only the authenticated host receipt for the same Coder ${action} transaction`, async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'coder-install-receipt-'))
   const bridge = path.join(home, '.aily-blockly', 'cli-bridge')
   const originalPid = process.env.AILY_LIBRARY_HOST_PID
@@ -74,7 +74,7 @@ test('forwards only the authenticated host receipt for the same Coder install tr
     assert.equal(call.token, 'fixture')
     if (call.operation === 'begin') {
       assert.equal(call.request.requireClean, true)
-      assert.equal(call.request.originalRequest.historyTracking, 'coder-install')
+      assert.equal(call.request.originalRequest.historyTracking, `coder-${action}`)
       tracked = call.request.originalRequest.requestId
       assert.match(tracked, /^env1-[0-9a-f-]{36}$/u)
       begun.push(tracked)
@@ -91,8 +91,8 @@ test('forwards only the authenticated host receipt for the same Coder install tr
     assert.equal(call.operation, 'status')
     return { ok: true, json: async () => ({ ok: true, dirty: false }) }
   })
-  const router = createCoderAgentRpcRouter({ install: async () => ({ name: 'Example' }) })
-  const operation = { method: 'coder.library.install', context, params: { libraryRef: 'blockly:@aily-project/lib-demo', version: '1.0.0' } }
+  const router = createCoderAgentRpcRouter({ [action]: async () => ({ name: 'Example' }) })
+  const operation = { method: `coder.library.${action}`, context, params: { libraryRef: 'blockly:@aily-project/lib-demo', version: '1.0.0' } }
   const installed = await router.execute(operation)
   assert.equal(installed.dependencyEnvironment.requestId, begun[0])
   assert.deepEqual(installed.dependencyEnvironment.beforeHashes, beforeHashes)

@@ -36,6 +36,8 @@ export type UiStrings = {
   readonly sourceTabsLabel: string
   readonly versionLabel: string
   readonly continueUninstall: string
+  missingHeaders(names: string): string
+  noHeaders: string
   libraryInUse(name: string): string
   uninstallUsageDetail(locations: string): string
   moreUsages(count: number): string
@@ -67,6 +69,8 @@ const EN: UiStrings = {
   resultUnit: 'libraries',
   endOfResults: 'All matching libraries are shown', sourceTabsLabel: 'Library source', versionLabel: 'version',
   continueUninstall: 'Uninstall anyway',
+  missingHeaders: names => `Missing header files ${names}`,
+  noHeaders: 'No public header files found',
   libraryInUse: name => `${name} is used in the project code`,
   uninstallUsageDetail: locations => `The following source files reference this library:\n${locations}\n\nUninstalling may cause compilation errors. Uninstall anyway?`,
   moreUsages: count => `… and ${count} more references`,
@@ -100,6 +104,8 @@ const ZH_CN: UiStrings = {
   resultUnit: '个库', endOfResults: '已显示全部匹配库',
   sourceTabsLabel: '库来源', versionLabel: '版本',
   continueUninstall: '仍然卸载',
+  missingHeaders: names => `缺少头文件 ${names}`,
+  noHeaders: '未找到公开头文件',
   libraryInUse: name => `${name} 正在被项目代码使用`,
   uninstallUsageDetail: locations => `以下代码引用了此库：\n${locations}\n\n卸载后可能导致编译失败，是否仍然卸载？`,
   moreUsages: count => `……另有 ${count} 处引用`,
@@ -133,6 +139,8 @@ const ZH_HK: UiStrings = {
   resultUnit: '個函式庫', endOfResults: '已顯示所有相符函式庫',
   sourceTabsLabel: '函式庫來源', versionLabel: '版本',
   continueUninstall: '仍然解除安裝',
+  missingHeaders: names => `缺少標頭檔 ${names}`,
+  noHeaders: '未找到公開標頭檔',
   libraryInUse: name => `${name} 正在被專案程式碼使用`,
   uninstallUsageDetail: locations => `以下程式碼引用了此函式庫：\n${locations}\n\n解除安裝後可能導致編譯失敗，是否仍然解除安裝？`,
   moreUsages: count => `……另有 ${count} 處引用`,
